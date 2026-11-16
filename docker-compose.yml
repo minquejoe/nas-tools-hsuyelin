@@ -1,6 +1,6 @@
 version: "3"
 services:
-  nas-tools:
+  nas-tools-hsuyelin:
     build:
       # 构建上下文为仓库根目录
       context: .
@@ -9,15 +9,15 @@ services:
         - PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple   # 国内网络加速，海外可注释本行
         #- ALPINE_MIRROR=mirrors.ustc.edu.cn                      # 国内网络加速，海外可注释本行
         #- REPO_URL=https://github.com/minquejoe/nas-tools-hsuyelin.git  # 容器内在线更新的代码来源，默认为本仓库
-    image: nas-tools:source
+    image: nas-tools-hsuyelin:source
     ports:
-      - 3000:3000        # 默认的webui控制端口
+      - 8079:3000        # 默认的webui控制端口
     volumes:
       - ./config:/config   # 冒号左边请修改为你想保存配置的路径
-      - /你的媒体目录:/你想设置的容器内能见到的目录   # 媒体目录，多个目录需要分别映射进来，需要满足配置文件说明中的要求
+      - ./media:/media   # 媒体目录，多个目录需要分别映射进来，需要满足配置文件说明中的要求
     environment:
-      - PUID=0    # 想切换为哪个用户来运行程序，该用户的uid
-      - PGID=0    # 想切换为哪个用户来运行程序，该用户的gid
+      - PUID=1000    # 想切换为哪个用户来运行程序，该用户的uid
+      - PGID=1000    # 想切换为哪个用户来运行程序，该用户的gid
       - UMASK=000 # 掩码权限，默认000，可以考虑设置为022
       # 在线更新/自动更新的代码来源（https协议），默认已在镜像内设置为本仓库
       #- REPO_URL=https://github.com/minquejoe/nas-tools-hsuyelin.git
@@ -25,5 +25,5 @@ services:
       - NASTOOL_CN_UPDATE=true     # 国内网络更新依赖时使用国内源加速
     restart: always
     network_mode: bridge
-    hostname: nas-tools
-    container_name: nas-tools
+    hostname: nas-tools-hsuyelin
+    container_name: nas-tools-hsuyelin

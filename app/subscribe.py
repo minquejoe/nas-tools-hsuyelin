@@ -14,6 +14,7 @@ from app.message import Message
 from app.plugins import EventManager
 from app.searcher import Searcher
 from app.sites import Sites
+from app.utils import ExceptionUtils
 from app.utils.commons import singleton
 from app.utils.types import MediaType, SearchType, EventType, SystemConfigKey, RssType
 from web.backend.web_utils import WebUtils
@@ -40,11 +41,15 @@ class Subscribe:
     filter = None
     eventmanager = None
     indexer = None
+    # 每个订阅本轮计算出的进度：{rssid: {"downloaded": 已处理到的集号, "lack": 尚未处理到的集}}
+    # 必须按订阅ID区分：RSS和订阅搜索共用本单例，用全局变量会把上一部剧的进度写到另一部剧上
+    _subscribe_progress = None
 
     def __init__(self):
         self.init_config()
 
     def init_config(self):
+        self._subscribe_progress = {}
         self.dbhelper = DbHelper()
         self.metahelper = MetaHelper()
         self.searcher = Searcher()
@@ -994,11 +999,16 @@ class Subscribe:
                         library_no_exists=library_no_exists,
                         total_ep=total_ep,
                         current_ep=current_ep,
-                        title=media_info.title or name)
+                        title=media_info.title or name,
+                        rssid=rssid)
                     if not download_episodes:
                         log.info("【Subscribe】%s 媒体库中缺失的集均已看过（只追新不补旧），跳过搜索" % (
                             media_info.get_title_string()))
                         self.dbhelper.update_rss_tv_state(rssid=rssid, state='R')
+                        if self.__get_lack_episodes(rssid) is not None:
+                            self.update_subscribe_tv_lack(rssid=rssid,
+                                                          media_info=media_info,
+                                                          seasoninfo=[{"season": media_info.get_season_seq()}])
                         continue
                     rss_no_exists[media_info.tmdb_id] = [
                         {
@@ -1040,7 +1050,7 @@ class Subscribe:
                         self.update_subscribe_over_edition(rtype=media_info.type,
                                                            rssid=rssid,
                                                            media=search_result)
-                    elif not getattr(self, "_lack_episodes", None):
+                    elif not self.__get_lack_episodes(rssid):
                         # 所有集都已处理完（含已播出），才能完成订阅
                         self.finish_rss_subscribe(rssid=rssid, media=media_info)
                     else:
@@ -1059,7 +1069,7 @@ class Subscribe:
                     self.dbhelper.update_rss_tv_state(rssid=rssid, state='R')
                     # 不管本轮有没有搜到资源，都按"尚未处理到的集"刷新缺失集数，
                     # 否则界面的"已下载 x/总集数"会一直停留在旧值
-                    if getattr(self, "_lack_episodes", None):
+                    if self.__get_lack_episodes(rssid):
                         self.update_subscribe_tv_lack(rssid=rssid,
                                                       media_info=media_info,
                                                       seasoninfo=[{"season": media_info.get_season_seq()}])
@@ -1120,6 +1130,18 @@ class Subscribe:
             return True
         return True if int(pre_res_order) < int(res_order) else False
 
+    def __get_downloaded_count(self, rssid=None):
+        progress_map = getattr(self, "_subscribe_progress", None) or {}
+        if rssid and int(rssid) in progress_map:
+            return progress_map[int(rssid)].get("downloaded")
+        return getattr(self, "_downloaded_count", None)
+
+    def __get_lack_episodes(self, rssid=None):
+        progress_map = getattr(self, "_subscribe_progress", None) or {}
+        if rssid and int(rssid) in progress_map:
+            return progress_map[int(rssid)].get("lack")
+        return getattr(self, "_lack_episodes", None)
+
     def update_subscribe_tv_lack(self, rssid, media_info, seasoninfo):
         """
         更新电视剧订阅缺失集数
@@ -1127,8 +1149,8 @@ class Subscribe:
         if not seasoninfo:
             return
         self.dbhelper.update_rss_tv_state(rssid=rssid, state='R')
-        self.dbhelper.update_rss_tv_downloaded(rssid=rssid, count=getattr(self, "_downloaded_count", None))
-        lack_episodes = getattr(self, "_lack_episodes", None)
+        self.dbhelper.update_rss_tv_downloaded(rssid=rssid, count=self.__get_downloaded_count(rssid))
+        lack_episodes = self.__get_lack_episodes(rssid)
         if lack_episodes:
             log.info("【Subscribe】更新电视剧 %s %s 缺失集数为 %s" % (
                 media_info.get_title_string(), media_info.get_season_string(), len(lack_episodes)))
@@ -1162,13 +1184,14 @@ class Subscribe:
         return self.dbhelper.get_rss_tv_episodes(rssid)
 
     def get_subscribe_download_episodes(self, tmdbid, season, library_no_exists, total_ep=None, current_ep=None,
-                                        title=None):
+                                        title=None, rssid=None):
         """
         计算订阅本轮真正需要下载的集数：只追新、不补旧。
         很多用户看完一集就删除一集，媒体库里缺失的旧集并不代表还需要下载，因此需要：
           1、媒体库中确实缺失的集
-          2、比"已处理进度"更新的集：进度取媒体库中现存的集、转移历史中出现过的集（看后删除的集也算已处理）
-             以及订阅设置的开始集数，避免把已经看过的旧集重新下载一遍
+          2、比"已处理进度"更新的集：进度取媒体库中现存的集、转移历史中出现过的集（看后删除的集也算已处理）、
+             下载历史中出现过的集、订阅已持久化的进度下限（DOWNLOADED，单调不减）以及订阅设置的开始集数，
+             避免把已经看过的旧集重新下载一遍
           3、只保留最近播出的集：很久以前播出的旧集不再补下（播出日期未知或未播出的按需要处理）
         :param tmdbid: TMDBID
         :param season: 季号
@@ -1176,6 +1199,7 @@ class Subscribe:
         :param total_ep: 该季总集数
         :param current_ep: 订阅设置的开始集数
         :param title: 媒体标题，用于按名称匹配转移历史
+        :param rssid: 订阅ID，用于读取并更新订阅已处理进度下限（单调不回退）
         :return: 需要下载的集号列表
         """
         # 媒体库中缺失的集（兼容TMDBID与媒体库检查结果键的类型差异）
@@ -1214,9 +1238,9 @@ class Subscribe:
             return []
         if not season_total:
             season_total = max(missing)
-        # 已处理进度：媒体库中已存在的集 + 转移历史中出现过的集 + 订阅设置的开始集数
+        # 已处理进度：媒体库中已存在的集 + 转移历史中出现过的集 + 下载历史中出现过的集 + 订阅持久化的进度下限 + 订阅设置的开始集数
         known = set(range(1, season_total + 1)) - missing
-        # 同一部剧在TMDB上可能存在重复条目（识别时可能落到另一个TMDBID下），转移历史按原名/别名一并查询
+        # 同一部剧在TMDB上可能存在重复条目（识别时可能落到另一个TMDBID下），转移历史/下载历史按原名/别名一并查询
         extra_titles = []
         try:
             tv_info = self.media.get_tmdb_info(mtype=MediaType.TV, tmdbid=tmdbid) or {}
@@ -1228,11 +1252,22 @@ class Subscribe:
             ExceptionUtils.exception_traceback(err)
         known |= set(self.dbhelper.get_transfer_history_episodes(tmdbid=tmdbid, season=season, title=title,
                                                                  extra_titles=extra_titles))
-        # 已经加入下载器但还没转存的集也算已处理，避免同一集在转存前被重复添加下载
-        known |= set(self.dbhelper.get_download_history_episodes(tmdbid=tmdbid, season=season, title=title))
+        # 只要加入过下载器的集也算已处理，避免转移历史缺失或尚未完成转存时被重复下载
+        known |= set(self.dbhelper.get_download_history_episodes(tmdbid=tmdbid, season=season, title=title,
+                                                                 extra_titles=extra_titles))
         if current_ep:
             try:
                 known.add(int(current_ep) - 1)
+            except (TypeError, ValueError):
+                pass
+        # 订阅表中持久化的已处理集数作为进度下限（单调不回退）：
+        # 即使看后删除且转移/下载历史丢失，进度也不会回退到更早的集
+        if rssid and hasattr(self.dbhelper, "get_rss_tv_downloaded"):
+            try:
+                recorded_progress = int(self.dbhelper.get_rss_tv_downloaded(rssid) or 0)
+                if recorded_progress > 0:
+                    cap = int(total_ep or season_total or recorded_progress)
+                    known.add(min(recorded_progress, cap) if cap > 0 else recorded_progress)
             except (TypeError, ValueError):
                 pass
         progress = max(known) if known else 0
@@ -1240,9 +1275,22 @@ class Subscribe:
         # 因此缺失集数应记录"尚未处理到的集"（含未播出的），而不是本轮要下载的集
         self._downloaded_count = progress
         try:
-            self._lack_episodes = list(range(progress + 1, int(total_ep or season_total or max(missing)) + 1))
+            lack_episodes = list(range(progress + 1, int(total_ep or season_total or max(missing)) + 1))
         except (TypeError, ValueError):
-            self._lack_episodes = []
+            lack_episodes = []
+        self._lack_episodes = lack_episodes
+        if rssid:
+            if getattr(self, "_subscribe_progress", None) is None:
+                self._subscribe_progress = {}
+            try:
+                self._subscribe_progress[int(rssid)] = {
+                    "downloaded": progress,
+                    "lack": lack_episodes
+                }
+            except (TypeError, ValueError):
+                pass
+            if progress > 0 and hasattr(self.dbhelper, "update_rss_tv_downloaded"):
+                self.dbhelper.update_rss_tv_downloaded(rssid=rssid, count=progress)
         # 每集播出日期，缺失的按上一集+7天推算，避免老剧尾集无日期被当成新集
         air_dates = {}
         for episode in self.media.get_tmdb_season_episodes(tmdbid=tmdbid, season=int(season)):

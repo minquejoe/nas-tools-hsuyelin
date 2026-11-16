@@ -40,10 +40,11 @@ def _raw_class(factory):
 
 
 class _FakeDbHelper:
-    def __init__(self, history=None, alias_history=None, download_history=None):
+    def __init__(self, history=None, alias_history=None, download_history=None, downloaded_map=None):
         self._history = history or []
         self._alias_history = alias_history or []
         self._download_history = download_history or []
+        self._downloaded_map = dict(downloaded_map or {})
 
     def get_transfer_history_episodes(self, tmdbid=None, title=None, season=None, extra_titles=None):
         # 传了别名（说明TMDB存在重复条目）时返回记在另一个名称下的历史
@@ -51,8 +52,21 @@ class _FakeDbHelper:
             return list(self._alias_history)
         return list(self._history)
 
-    def get_download_history_episodes(self, tmdbid=None, title=None, season=None, days=7):
+    def get_download_history_episodes(self, tmdbid=None, title=None, season=None, days=None, extra_titles=None):
         return list(self._download_history)
+
+    def get_rss_tv_downloaded(self, rssid):
+        return int(self._downloaded_map.get(int(rssid), 0) or 0)
+
+    def update_rss_tv_downloaded(self, rssid, count):
+        if not rssid or not count:
+            return
+        count = int(count)
+        if count <= 0:
+            return
+        cur = int(self._downloaded_map.get(int(rssid), 0) or 0)
+        if count > cur:
+            self._downloaded_map[int(rssid)] = count
 
 
 class _FakeMedia:
@@ -69,10 +83,13 @@ class _FakeMedia:
         return {}
 
 
-def _make_subscribe(history=None, air_dates=None, alias_history=None, original_name=None):
+def _make_subscribe(history=None, air_dates=None, alias_history=None, original_name=None,
+                    download_history=None, downloaded_map=None):
     raw_class = _raw_class(Subscribe)
     subscribe = raw_class.__new__(raw_class)
-    subscribe.dbhelper = _FakeDbHelper(history=history, alias_history=alias_history)
+    subscribe._subscribe_progress = {}
+    subscribe.dbhelper = _FakeDbHelper(history=history, alias_history=alias_history,
+                                       download_history=download_history, downloaded_map=downloaded_map)
     subscribe.media = _FakeMedia(air_dates=air_dates, original_name=original_name)
     return subscribe
 
@@ -228,6 +245,34 @@ class SubscribeNewEpisodePolicyTest(TestCase):
                                                              library_no_exists=library_no_exists,
                                                              total_ep=6)
         self.assertEqual([6], episodes)
+
+    def test_progress_never_goes_backwards_when_history_lost(self):
+        """
+        进度单调不回退：第1轮媒体库中有第7集时将订阅DOWNLOADED更新到7；
+        第2轮用户在Jellyfin看完并删除了第7集，即便第6、7集的转移/下载历史丢失（只有1-5集），
+        进度仍保持在7，不会把第6、7集重新下载回来
+        """
+        air_dates = {ep: _days_ago(max(1, 50 - ep * 7)) for ep in range(1, 8)}
+        air_dates.update({ep: _days_later((ep - 7) * 7) for ep in range(8, 13)})
+        subscribe = _make_subscribe(history=[1, 2, 3, 4, 5], air_dates=air_dates, downloaded_map={297: 5})
+
+        # 第1轮：第7集在媒体库中（缺失1-6、8-12），计算进度并写入DOWNLOADED=7
+        round1_missing = {297: [{"season": 1, "episodes": [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12], "total_episodes": 12}]}
+        ep1 = subscribe.get_subscribe_download_episodes(tmdbid=297, season=1,
+                                                        library_no_exists=round1_missing,
+                                                        total_ep=12, rssid=297)
+        self.assertEqual([], ep1)
+        self.assertEqual(7, subscribe.dbhelper.get_rss_tv_downloaded(297))
+
+        # 第2轮：用户看完并删除了第7集（媒体库1-12全缺失），转移历史仍只有1-5，但DOWNLOADED下限为7
+        round2_missing = {297: [{"season": 1, "episodes": list(range(1, 13)), "total_episodes": 12, "all_missing": True}]}
+        ep2 = subscribe.get_subscribe_download_episodes(tmdbid=297, season=1,
+                                                        library_no_exists=round2_missing,
+                                                        total_ep=12, rssid=297)
+        self.assertEqual([], ep2)
+        self.assertEqual(7, subscribe.dbhelper.get_rss_tv_downloaded(297))
+        self.assertEqual([8, 9, 10, 11, 12], subscribe._subscribe_progress[297]["lack"])
+
 
 class _FakeRow:
     """模拟SQLAlchemy的Row：支持下标访问但不是tuple子类"""

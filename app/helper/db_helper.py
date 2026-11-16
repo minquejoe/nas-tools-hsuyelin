@@ -98,6 +98,7 @@ class DbHelper:
                                                      TRANSFERHISTORY.DEST_FILENAME == dest_filename).count()
         return True if ret > 0 else False
 
+    @DbPersist(_db)
     def update_transfer_history_date(self, source_path, source_filename, dest_path, dest_filename, date):
         """
         更新历史转移记录时间
@@ -1071,8 +1072,6 @@ class DbHelper:
         ))
         return 0
 
-    @DbPersist(_db)
-    @DbPersist(_db)
     def get_rss_tv_downloaded(self, rssid):
         """
         查询订阅已处理集数（单独查询，避免部分字段查询时取不到）
@@ -1086,14 +1085,30 @@ class DbHelper:
             ExceptionUtils.exception_traceback(err)
             return 0
 
+    # 注意：所有写库方法都必须带 @DbPersist 及时提交。
+    # scoped_session 是线程私有的，未提交的 UPDATE 会让该线程一直持有 SQLite 写锁，
+    # 其它线程（目录同步转存、下载记录等）写库会 database is locked 并被 DbPersist 静默回滚，
+    # 导致转移历史/下载历史丢失 -> 看后删除的集被判定为未下载过而重复下载。
+    @DbPersist(_db)
     def update_rss_tv_downloaded(self, rssid, count):
-        if not rssid:
+        """
+        更新订阅已处理进度（已处理到的最大集号）。
+        该值作为\"只追新不补旧\"的进度下限，只增不减：
+        看后删除的集即使转移/下载历史丢失，也不会因进度回退而被重新下载
+        """
+        if not rssid or not count:
             return
         try:
-            self._db.query(RSSTVS).filter(RSSTVS.ID == int(rssid)).update({RSSTVS.DOWNLOADED: int(count or 0)})
-        except Exception as err:
-            ExceptionUtils.exception_traceback(err)
+            count = int(count)
+        except (TypeError, ValueError):
+            return
+        if count <= 0:
+            return
+        self._db.query(RSSTVS).filter(RSSTVS.ID == int(rssid),
+                                      (RSSTVS.DOWNLOADED.is_(None)) | (RSSTVS.DOWNLOADED < count)
+                                      ).update({RSSTVS.DOWNLOADED: count}, synchronize_session=False)
 
+    @DbPersist(_db)
     def update_rss_tv_lack(self, title=None, year=None, season=None, rssid=None, lack_episodes: list = None):
         """
         更新电视剧缺失的集数
@@ -1184,23 +1199,30 @@ class DbHelper:
         else:
             return None
 
-    def get_download_history_episodes(self, tmdbid=None, title=None, season=None, days=7):
+    def get_download_history_episodes(self, tmdbid=None, title=None, season=None, days=None, extra_titles=None):
         """
-        查询下载历史中出现过的集号：已经加入下载器、可能还没完成转存的集，
-        不应被当成"缺失"而重复添加下载（只统计最近days天，太久的失败任务仍允许重试）
+        查询下载历史中出现过的集号：只要加入过下载器就算已处理，不应被当成\"缺失\"而重复添加下载。
+        默认不限时间：看一集删一集时，转移历史可能缺失（转存失败/未记录），
+        若只看最近N天，超期后该集会被误判为未下载过而重新下载。
+        :param days: 只统计最近days天，为空时统计全部
+        :param extra_titles: 同一部剧的其它名称（原名/别名），兼容重复TMDB条目下的下载记录
         """
-        if not tmdbid and not title:
+        if not tmdbid and not title and not extra_titles:
             return []
-        since = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        since = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S") if days else None
+        rows = []
         try:
             if tmdbid:
-                rows = self._db.query(DOWNLOADHISTORY.SE).filter(
-                    DOWNLOADHISTORY.TMDBID == str(tmdbid),
-                    DOWNLOADHISTORY.DATE >= since).all()
-            else:
-                rows = self._db.query(DOWNLOADHISTORY.SE).filter(
-                    DOWNLOADHISTORY.TITLE == title,
-                    DOWNLOADHISTORY.DATE >= since).all()
+                query = self._db.query(DOWNLOADHISTORY.SE).filter(DOWNLOADHISTORY.TMDBID == str(tmdbid))
+                if since:
+                    query = query.filter(DOWNLOADHISTORY.DATE >= since)
+                rows.extend(query.all())
+            titles = [t for t in ([title] + list(extra_titles or [])) if t]
+            if titles:
+                query = self._db.query(DOWNLOADHISTORY.SE).filter(DOWNLOADHISTORY.TITLE.in_(titles))
+                if since:
+                    query = query.filter(DOWNLOADHISTORY.DATE >= since)
+                rows.extend(query.all())
         except Exception as err:
             ExceptionUtils.exception_traceback(err)
             return []

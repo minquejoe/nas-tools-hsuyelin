@@ -241,7 +241,8 @@ class Rss:
                                         library_no_exists=library_no_exists,
                                         total_ep=total_ep,
                                         current_ep=current_ep,
-                                        title=media_info.title)
+                                        title=media_info.title,
+                                        rssid=match_info.get("id"))
                                     if not download_episodes:
                                         log.info("【Rss】%s 媒体库中缺失的集均已看过（只追新不补旧），忽略该资源"
                                                  % media_info.get_title_string())
