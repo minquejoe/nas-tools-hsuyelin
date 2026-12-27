@@ -177,7 +177,7 @@ class Subscribe:
             if mediaid:
                 # 根据ID查询
                 media_info = WebUtils.get_mediainfo_from_id(mtype=mtype, mediaid=mediaid, wait=True)
-                if not season:
+                if not season and media_info:
                     season = media_info.begin_season
             else:
                 # 根据名称和年份查询

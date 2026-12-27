@@ -399,7 +399,7 @@ function render_progress(ret) {
 function show_refresh_progress(title, type) {
   // 显示对话框
   if (title) {
-    $("#modal_process_title").text(title);
+    $("#modal_process_title").text(title).show();
   } else {
     $("#modal_process_title").hide();
   }
@@ -408,6 +408,19 @@ function show_refresh_progress(title, type) {
   $("#modal-process").modal("show");
   // 开始刷新进度条
   setTimeout(`start_progress('${type}')`, 1000);
+}
+
+// 显示忙碌提示框（后台没有进度数据的操作使用，如添加订阅）
+function show_busy_progress(title, text) {
+  stop_progress();
+  if (title) {
+    $("#modal_process_title").text(title).show();
+  } else {
+    $("#modal_process_title").hide();
+  }
+  $("#modal_process_bar").attr("style", "width: 100%").attr("aria-valuenow", 100);
+  $("#modal_process_text").text(text || "请稍候...");
+  $("#modal-process").modal("show");
 }
 
 // 关闭全局进度框
@@ -599,7 +612,11 @@ function add_rss_media(name, year, type, mediaid, page, season, func) {
     "page": page,
     "season": season
   };
+  // 添加订阅需要查询TMDB，可能较慢，显示提示框避免用户以为没有反应
+  show_busy_progress(`正在订阅 ${name} ...`, "正在查询媒体信息并添加订阅，请稍候");
   ajax_post("add_rss_media", data, function (ret) {
+    hide_refresh_process();
+    ret = ret || {};
     if (ret.code === 0) {
       if (ret.page) {
         navmenu(ret.page);
@@ -609,9 +626,14 @@ function add_rss_media(name, year, type, mediaid, page, season, func) {
         }
         show_rss_success_modal(ret.rssid, type, name + " 添加订阅成功！")
       }
+    } else if (ret.code === 9) {
+      show_warning_modal(`${ret.name || name} 已在订阅列表中，无需重复订阅`);
     } else {
-      show_fail_modal(`${ret.name} 添加订阅失败：${ret.msg}！`);
+      show_fail_modal(`${ret.name || name} 添加订阅失败：${ret.msg || "未知错误"}！`);
     }
+  }, true, true, function (msg) {
+    hide_refresh_process();
+    show_fail_modal(`${name} 添加订阅失败：${msg}，请稍后在订阅列表中确认是否已添加`);
   });
 }
 
@@ -776,25 +798,31 @@ function add_rss_manual(flag) {
     }, ...rss_setting
   };
   $("#modal-manual-rss").modal("hide");
+  show_busy_progress(`正在${rssid ? "保存" : "添加"}订阅 ${name} ...`, "正在查询媒体信息，请稍候");
   ajax_post("add_rss_media", data, function (ret) {
+    hide_refresh_process();
+    ret = ret || {};
     if (ret.code === 0) {
       if (CurrentPageUri.startsWith("tv_rss") || CurrentPageUri.startsWith("movie_rss")) {
         window_history_refresh();
       } else {
-        show_rss_success_modal(ret.rssid, type, name + " 添加订阅成功！");
+        show_rss_success_modal(ret.rssid, mtype, name + " 添加订阅成功！");
       }
       if (flag) {
         show_add_rss_media_modal(mtype);
       }
     } else {
       if (CurrentPageUri.startsWith("tv_rss") || CurrentPageUri.startsWith("movie_rss")) {
-        show_fail_modal(`${ret.name} 订阅失败：${ret.msg}！`, function () {
+        show_fail_modal(`${ret.name || name} 订阅失败：${ret.msg || "未知错误"}！`, function () {
           $("#modal-manual-rss").modal("show");
         });
       } else {
-        show_fail_modal(`${ret.name} 订阅失败：${ret.msg}！`);
+        show_fail_modal(`${ret.name || name} 订阅失败：${ret.msg || "未知错误"}！`);
       }
     }
+  }, true, true, function (msg) {
+    hide_refresh_process();
+    show_fail_modal(`${name} 订阅失败：${msg}，请稍后在订阅列表中确认是否已添加`);
   });
 }
 

@@ -61,14 +61,23 @@ export class Golbal {
         if (media_type == "MOV" || media_type == "电影") {
           add_rss_media(title, year, media_type, mediaid, "", "", add_func);
         } else {
+          // 查询季信息需要访问TMDB，可能较慢，显示提示框
+          show_busy_progress(`正在查询 ${title} 的季信息 ...`, "请稍候");
           ajax_post("get_tvseason_list", {tmdbid: mediaid, title: title}, function (ret) {
-            if (ret.seasons.length === 1) {
-              add_rss_media(title, year, "TV", mediaid, "", ret.seasons[0].num, add_func);
-            } else if (ret.seasons.length > 1) {
-              show_rss_seasons_modal(title, year, "TV", mediaid, ret.seasons, add_func);
+            hide_refresh_process();
+            // 后台异常时返回 {code: -1, msg}，没有 seasons 字段，不能直接取 length
+            const seasons = (ret && Array.isArray(ret.seasons)) ? ret.seasons : [];
+            if (seasons.length === 1) {
+              add_rss_media(title, year, "TV", mediaid, "", seasons[0].num, add_func);
+            } else if (seasons.length > 1) {
+              show_rss_seasons_modal(title, year, "TV", mediaid, seasons, add_func);
             } else {
-              show_fail_modal(title + " 添加RSS订阅失败：未查询到季信息！");
+              const reason = (ret && ret.msg) ? ret.msg : "未查询到季信息";
+              show_fail_modal(`${title} 添加订阅失败：${reason}！`);
             }
+          }, true, true, function (msg) {
+            hide_refresh_process();
+            show_fail_modal(`${title} 添加订阅失败：${msg}！`);
           });
         }
       });

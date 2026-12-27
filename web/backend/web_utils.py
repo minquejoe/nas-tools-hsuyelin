@@ -98,6 +98,8 @@ class WebUtils:
                 media_info = Media().get_media_info(title=f"{title} {year}",
                                                     mtype=mtype,
                                                     append_to_response="all")
+            if not media_info:
+                return None
             media_info.douban_id = doubanid
         elif str(mediaid).startswith("BG:"):
             # BANGUMI

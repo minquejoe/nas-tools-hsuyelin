@@ -1742,8 +1742,6 @@ class Media:
                 "season_number": info.get("season_number")
             })
         ret_info.reverse()
-        if ret_info:
-            self._season_episodes_cache[cache_key] = (time.time(), ret_info)
         return ret_info
 
     def get_tmdb_season_episodes(self, tmdbid, season: int):
@@ -1797,6 +1795,8 @@ class Media:
                 "vote_average": info.get("vote_average")
             })
         ret_info.reverse()
+        if ret_info:
+            self._season_episodes_cache[cache_key] = (time.time(), ret_info)
         return ret_info
 
     def get_tmdb_backdrop(self, mtype, tmdbid):

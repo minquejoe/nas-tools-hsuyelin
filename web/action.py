@@ -2713,6 +2713,8 @@ class WebAction:
         if not str(tmdbid).isdigit():
             media_info = WebUtils.get_mediainfo_from_id(mtype=MediaType.TV,
                                                         mediaid=tmdbid)
+            if not media_info or not media_info.tmdb_info:
+                return {"code": 1, "msg": "未查询到TMDB媒体信息", "seasons": []}
             season_infos = Media().get_tmdb_tv_seasons(media_info.tmdb_info)
         else:
             season_infos = Media().get_tmdb_tv_seasons_byid(tmdbid=tmdbid)
@@ -2729,8 +2731,10 @@ class WebAction:
                     "text": "第%s季" % cn2an.an2cn(season.get("season_number"), mode='low'),
                     "num": season.get("season_number")
                 }
-                for season in season_infos
+                for season in season_infos or []
             ]
+        if not seasons:
+            return {"code": 1, "msg": "未查询到季信息，请检查TMDB网络连接", "seasons": []}
         return {"code": 0, "seasons": seasons}
 
     @staticmethod

@@ -28,7 +28,8 @@ Date.prototype.format = function (format) {
 }
 
 // Ajax主方法
-function ajax_post(cmd, params, handler, aync = true, show_progress = true) {
+// error_handler：可选，请求失败（网络错误/服务异常/超时）时回调，参数为错误描述；不传时保持原有行为
+function ajax_post(cmd, params, handler, aync = true, show_progress = true, error_handler = undefined) {
   if (show_progress) {
     NProgress.start();
   }
@@ -59,6 +60,16 @@ function ajax_post(cmd, params, handler, aync = true, show_progress = true) {
       }
       if (xhr && xhr.status === 200) {
         handler({code: 0});
+      } else if (error_handler) {
+        let msg;
+        if (textStatus === "timeout") {
+          msg = "请求超时";
+        } else if (!xhr || xhr.status === 0) {
+          msg = "无法连接到服务器";
+        } else {
+          msg = `服务异常（HTTP ${xhr.status}）`;
+        }
+        error_handler(msg);
       }
     }
   });
